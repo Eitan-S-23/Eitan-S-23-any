@@ -752,7 +752,7 @@ async def fill_email_credentials(page: Page, email: str, password: str, timeout_
 	await _set_input_value(password_input, password, action_timeout)
 
 
-async def submit_login_form(page: Page, timeout_ms: int) -> None:
+async def submit_login_form(page: Page, timeout_ms: int, *, wait_for_console: bool = True) -> None:
 	action_timeout = min(timeout_ms, FORM_ACTION_TIMEOUT_MS)
 	submit = await _first_visible_locator(page, SUBMIT_SELECTORS)
 	if not submit:
@@ -770,6 +770,8 @@ async def submit_login_form(page: Page, timeout_ms: int) -> None:
 		await submit.click(timeout=action_timeout)
 	except Exception:
 		await submit.click(force=True, timeout=action_timeout)
+	if not wait_for_console:
+		return
 	await _wait_for_optional_load_state(page, 'domcontentloaded', action_timeout)
 	await _wait_for_optional_load_state(page, 'networkidle', min(timeout_ms, 30_000))
 	await wait_for_logged_in(page, SESSION_WAIT_TIMEOUT_MS)
@@ -783,6 +785,7 @@ async def login_with_email_form(
 	*,
 	provider: str = '',
 	account_name: str = '',
+	wait_for_console: bool = True,
 ) -> None:
 	await _open_email_login_form(
 		page,
@@ -791,4 +794,4 @@ async def login_with_email_form(
 		account_name=account_name,
 	)
 	await fill_email_credentials(page, email, password, timeout_ms)
-	await submit_login_form(page, timeout_ms)
+	await submit_login_form(page, timeout_ms, wait_for_console=wait_for_console)

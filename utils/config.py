@@ -8,6 +8,8 @@ import os
 from dataclasses import dataclass
 from typing import Dict, List, Literal
 
+ANYROUTER_CHECK_IN_PATH = '/api/user/checkin'
+
 
 @dataclass
 class ProviderConfig:
@@ -85,8 +87,8 @@ class AppConfig:
 			'anyrouter': ProviderConfig(
 				name='anyrouter',
 				domain='https://anyrouter.top',
-				login_path='/login',
-				sign_in_path='/api/user/sign_in',
+				login_path='/sign-in',
+				sign_in_path=ANYROUTER_CHECK_IN_PATH,
 				user_info_path='/api/user/self',
 				api_user_key='new-api-user',
 				bypass_method='waf_cookies',
@@ -205,16 +207,15 @@ def load_accounts_config() -> list[AccountConfig] | None:
 				print(f'ERROR: Account {i + 1} configuration format is incorrect')
 				return None
 
-			if 'api_user' not in account_dict:
-				has_login = account_dict.get('email') and account_dict.get('password')
-				if not has_login:
-					print(
-						f'ERROR: Account {i + 1} missing required field (api_user) - only email+password login can omit it'
-					)
-					return None
-
 			has_cookies = 'cookies' in account_dict and account_dict['cookies']
 			has_login = account_dict.get('email') and account_dict.get('password')
+			if (
+				not has_login
+				and 'api_user' not in account_dict
+				and account_dict.get('provider', 'anyrouter') != 'anyrouter'
+			):
+				print(f'ERROR: Account {i + 1} missing required field (api_user) - legacy cookie login requires it')
+				return None
 
 			if not has_cookies and not has_login:
 				print(f'ERROR: Account {i + 1} must have either cookies or email+password')

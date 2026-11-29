@@ -30,23 +30,9 @@
 
 ### 2. 获取账号信息
 
-对于每个需要签到的账号，你需要获取：(可借助 [在线 Secrets 配置生成器](https://millylee.github.io/anyrouter-check-in/))
+推荐填写账号（用户名或邮箱）和密码，无需手动复制 Cookie。AnyRouter 会先尝试使用刷新 Cookie；没有可用会话，或服务端确认会话已失效时，才用账号密码登录。刷新或登录成功后会保存新的刷新 Cookie，不缓存密码和短期访问令牌。
 
-1. **Cookies**: 用于身份验证
-2. **API User**: 用于请求头的 new-api-user 参数（自己配置其它平台时该值需要注意匹配）
-
-#### 获取 Cookies：
-
-1. 打开浏览器，访问 https://anyrouter.top/
-2. 登录你的账户
-3. 打开开发者工具 (F12)
-4. 切换到 "Application" 或 "存储" 选项卡
-5. 找到 "Cookies" 选项
-6. 复制所有 cookies
-
-#### 获取 API User：
-
-按照下方图片教程操作获得。
+仅使用 Cookie 时，AnyRouter 需要新版的 `new_api_refresh`，旧的 `session` 无法用于新版认证。Agent Router 和兼容旧版站点仍使用 `session` 与 `api_user`。
 
 ### 3. 设置 GitHub Environment Secret
 
@@ -57,6 +43,14 @@
 5. 点击 "Add environment secret" 创建 secret：
    - Name: `ANYROUTER_ACCOUNTS`
    - Value: 你的多账号配置数据
+
+**在 GitHub Actions 中跨次复用 AnyRouter 会话**：在同一个 `production` 环境添加 `CHECKIN_SESSION_CACHE_KEY`。在本机安装项目依赖后运行下面的命令，将生成的密钥直接填入 Secret，不要提交到仓库或贴到日志中：
+
+```bash
+uv run --frozen --no-dev python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'
+```
+
+未设置密钥时，Actions 仍能正常登录，但不会跨次保存会话。设置后，Actions 只缓存加密的 Cookie，不上传浏览器 Profile；同一个密钥应保留给后续运行。脚本本地运行时默认创建本地密钥，无需手动设置这个变量。
 
 ### 4. 多账号配置格式
 
@@ -81,8 +75,8 @@
 **字段说明**：
 
 - `email` + `password`：推荐的浏览器登录方式，登录成功后会自动获取 cookies 与用户标识
-- `cookies`：兼容旧版的 session cookies 登录方式
-- `api_user`：session cookies 登录时用于请求头的 new-api-user 参数；邮箱密码登录可省略
+- `cookies`：可选；AnyRouter 使用 `new_api_refresh`，旧版站点使用 `session`
+- `api_user`：旧版 Cookie 登录必填；AnyRouter 可选，填写时会校验登录账号的用户 ID
 - `provider` (可选)：指定使用的服务商，默认为 `anyrouter`
 - `name` (可选)：自定义账号显示名称，用于通知和日志中标识账号
 
@@ -92,7 +86,7 @@
 - 如果未提供 `name` 字段，会使用 `Account 1`、`Account 2` 等默认名称
 - `anyrouter` 与 `agentrouter` 配置已内置，无需填写
 
-如果使用 session cookies 登录，接下来获取 cookies 与 api_user 的值。
+如果使用 Agent Router 或其他旧版站点的 `session` Cookie 登录，可按下面的步骤获取 `cookies` 和 `api_user`。
 
 通过 F12 工具，切到 Application 面板，拿到 session 的值，最好重新登录下，该值 1 个月有效期，但有可能提前失效，失效后报 401 错误，到时请再重新获取。
 
@@ -126,31 +120,27 @@
 
 ## 注意事项
 
-- 请确保每个账号的 cookies 和 API User 都是正确的
+- AnyRouter 登录成功后，如果站点公开配置标记签到关闭，会跳过签到并保留余额结果，不计为签到成功或登录失败
 - 可以在 Actions 页面查看详细的运行日志
 - 支持部分账号失败，只要有账号成功签到，整个任务就不会失败
-- 报 401 错误，请重新获取 cookies，理论 1 个月失效，但有 Bug，详见 [#6](https://github.com/millylee/anyrouter-check-in/issues/6)
+- 如果仅配置了 Cookie 且会话已失效，请更新 Cookie 或配置账号密码
 - 请求 200，但出现 Error 1040（08004）：Too many connections，官方数据库问题，目前已修复，但遇到几次了，详见 [#7](https://github.com/millylee/anyrouter-check-in/issues/7)
 
 ## 配置示例
 
-### 基础配置（向后兼容）
+### 基础配置（AnyRouter）
 
 假设你有两个账号需要签到，不指定 provider 时默认使用 anyrouter：
 
 ```json
 [
   {
-    "cookies": {
-      "session": "abc123session"
-    },
-    "api_user": "user123"
+    "email": "account1@example.com",
+    "password": "account1_password"
   },
   {
-    "cookies": {
-      "session": "xyz789session"
-    },
-    "api_user": "user456"
+    "email": "account2@example.com",
+    "password": "account2_password"
   }
 ]
 ```
@@ -164,10 +154,8 @@
   {
     "name": "AnyRouter 主账号",
     "provider": "anyrouter",
-    "cookies": {
-      "session": "abc123session"
-    },
-    "api_user": "user123"
+    "email": "account1@example.com",
+    "password": "account1_password"
   },
   {
     "name": "AgentRouter 备用",
@@ -231,14 +219,15 @@
 **字段说明**：
 
 - `domain` (必需)：服务商的域名
-- `login_path` (可选)：登录页面路径，默认为 `/login`（仅在 `bypass_method` 为 `"waf_cookies"` 时使用）
-- `sign_in_path` (可选)：签到 API 路径，默认为 `/api/user/sign_in`
+- `login_path` (可选)：登录页面路径；AnyRouter 默认 `/sign-in`，其它站点默认 `/login`
+- `sign_in_path` (可选)：签到 API 路径；AnyRouter 默认 `/api/user/checkin`，自定义站点默认 `/api/user/sign_in`
 - `user_info_path` (可选)：用户信息 API 路径，默认为 `/api/user/self`
 - `api_user_key` (可选)：API 用户标识请求头名称，默认为 `new-api-user`
 - `bypass_method` (可选)：WAF 绕过方法
   - `"waf_cookies"`：使用 CloakBrowser 打开浏览器获取 WAF cookies 后再执行签到
   - 不设置或 `null`：直接使用用户 cookies 执行签到（适合无 WAF 保护的网站）
 - `waf_cookie_names` (可选)：绕过 WAF 所需 cookie 的名称列表，`bypass_method` 为 `waf_cookies` 时必须设置
+- `persist_profile` (可选)：对 AnyRouter 决定是否保存刷新 Cookie（默认 `true`）；其它站点仍控制本地浏览器 Profile
 
 **配置示例**（完整）：
 
@@ -258,8 +247,8 @@
 **内置配置说明**：
 
 - `anyrouter`：
-  - `bypass_method: "waf_cookies"`（需要先获取 WAF cookies，然后执行签到）
-  - `sign_in_path: "/api/user/sign_in"`
+  - 在浏览器上下文中使用新版认证与签到 API，`sign_in_path` 默认为 `/api/user/checkin`
+  - 如果 `PROVIDERS` 中给 AnyRouter 写死了旧的 `/api/user/sign_in`，请删掉该覆盖项或改成 `/api/user/checkin`
 - `agentrouter`：
   - `bypass_method: "waf_cookies"`（需要获取 `acw_tc`）
   - `sign_in_path: null`（查询用户信息时自动签到）

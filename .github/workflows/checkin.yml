@@ -53,6 +53,7 @@ jobs:
       CHECKIN_PROXY_REQUIRED: 'true'
       DEBUG_MODE: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.debug == 'true' && 'true' || 'false' }}
       CHECKIN_FORCE_NOTIFY: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.force_notify == 'true' && 'true' || 'false' }}
+      SESSION_CACHE_ENABLED: ${{ secrets.CHECKIN_SESSION_CACHE_KEY != '' }}
     steps:
     - uses: actions/checkout@v6
       with:
@@ -114,13 +115,14 @@ jobs:
           balance-hash-${{ github.ref_name }}-
           balance-hash-
 
-    - name: 恢复浏览器 Profile 缓存
-      uses: actions/cache@v5
+    - name: 恢复 AnyRouter 加密会话
+      if: env.SESSION_CACHE_ENABLED == 'true'
+      uses: actions/cache/restore@v5
       with:
-        path: .browser_profiles
-        key: browser-profiles-${{ runner.os }}-v1
+        path: .cache/anyrouter-sessions/*.enc
+        key: anyrouter-sessions-v1-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
         restore-keys: |
-          browser-profiles-${{ runner.os }}-
+          anyrouter-sessions-v1-${{ runner.os }}-${{ github.ref_name }}-
 
     - name: Start WARP and verify AgentRouter access
       env:
@@ -137,6 +139,7 @@ jobs:
         CHECKIN_WAIT_TIMEOUT_MS: 120000
         CLOAKBROWSER_BINARY_PATH: ${{ github.workspace }}/.cache/cloakbrowser/chromium-146.0.7680.177.5/chrome
         ANYROUTER_ACCOUNTS: ${{ secrets.ANYROUTER_ACCOUNTS }}
+        CHECKIN_SESSION_CACHE_KEY: ${{ secrets.CHECKIN_SESSION_CACHE_KEY }}
         PROVIDERS: ${{ secrets.PROVIDERS }}
         DINGDING_WEBHOOK: ${{ secrets.DINGDING_WEBHOOK }}
         EMAIL_USER: ${{ secrets.EMAIL_USER }}
@@ -163,6 +166,13 @@ jobs:
           echo '[NOTIFY] External notifications disabled for this manual test'
         fi
         xvfb-run -a --server-args="-screen 0 1920x1080x24" uv run --frozen --no-dev python -B checkin.py
+
+    - name: 保存 AnyRouter 加密会话
+      if: ${{ !cancelled() && env.SESSION_CACHE_ENABLED == 'true' && hashFiles('.cache/anyrouter-sessions/*.enc') != '' }}
+      uses: actions/cache/save@v5
+      with:
+        path: .cache/anyrouter-sessions/*.enc
+        key: anyrouter-sessions-v1-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
 
     - name: 上传调试截图
       if: always() && env.DEBUG_MODE == 'true'
