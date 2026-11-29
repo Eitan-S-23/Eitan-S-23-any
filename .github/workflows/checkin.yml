@@ -1,5 +1,7 @@
 name: AnyRouter 自动签到
 on:
+  push:
+    branches: [fix/anyrouter-session-auth]
   schedule:
     - cron: '49 */6 * * *'
   workflow_dispatch:
@@ -130,10 +132,11 @@ jobs:
       run: bash scripts/setup_warp_proxy.sh
 
     - name: 执行签到
+      id: checkin
       env:
         DEBUG_MODE: ${{ env.DEBUG_MODE }}
         CHECKIN_FORCE_NOTIFY: ${{ env.CHECKIN_FORCE_NOTIFY }}
-        CHECKIN_SKIP_NOTIFY: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.skip_notify == 'true' && 'true' || 'false' }}
+        CHECKIN_SKIP_NOTIFY: ${{ github.event_name == 'push' || github.event.inputs.skip_notify == 'true' }}
         CHECKIN_HEADLESS: false
         CHECKIN_HUMANIZE: true
         CHECKIN_WAIT_TIMEOUT_MS: 120000
@@ -165,6 +168,20 @@ jobs:
             TELEGRAM_CHAT_ID GOTIFY_URL GOTIFY_TOKEN GOTIFY_PRIORITY BARK_KEY BARK_SERVER
           echo '[NOTIFY] External notifications disabled for this manual test'
         fi
+        if [ "$GITHUB_EVENT_NAME" = 'push' ]; then
+          test_log="$RUNNER_TEMP/anyrouter-live-test.log"
+          exit_code=0
+          xvfb-run -a --server-args="-screen 0 1920x1080x24" uv run --frozen --no-dev python -B checkin.py > "$test_log" 2>&1 || exit_code=$?
+          if grep -Fq 'AnyRouter 已关闭签到（登录成功）' "$test_log"; then
+            echo 'site_checkin=disabled' >> "$GITHUB_OUTPUT"
+          elif grep -Fq 'AnyRouter check-in complete (or already checked in today)' "$test_log"; then
+            echo 'site_checkin=complete' >> "$GITHUB_OUTPUT"
+          fi
+          for marker in 'AnyRouter password login not verified' 'AnyRouter browser or API request failed' 'AnyRouter user info request failed' 'AnyRouter session refresh not verified' 'AnyRouter session does not match the configured account' 'cannot load a valid encryption key'; do
+            if grep -Fq "$marker" "$test_log"; then echo "$marker"; fi
+          done
+          exit "$exit_code"
+        fi
         xvfb-run -a --server-args="-screen 0 1920x1080x24" uv run --frozen --no-dev python -B checkin.py
 
     - name: 保存 AnyRouter 加密会话
@@ -173,6 +190,34 @@ jobs:
       with:
         path: .cache/anyrouter-sessions/*.enc
         key: anyrouter-sessions-v1-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+    - name: 验证真实 AnyRouter 密码登录
+      if: ${{ !cancelled() && github.event_name == 'push' && steps.checkin.outcome != 'skipped' && !contains(github.event.head_commit.message, 'verify AnyRouter cookie reuse') }}
+      run: |
+        grep -Eq '^\[SUCCESS\] .*: AnyRouter password login verified$' "$RUNNER_TEMP/anyrouter-live-test.log"
+
+    - name: 验证 AnyRouter 跨次复用且未提交密码
+      if: ${{ !cancelled() && github.event_name == 'push' && steps.checkin.outcome != 'skipped' && contains(github.event.head_commit.message, 'verify AnyRouter cookie reuse') }}
+      run: |
+        test_log="$RUNNER_TEMP/anyrouter-live-test.log"
+        grep -Eq '^\[SUCCESS\] .*: AnyRouter session restored from cookie$' "$test_log"
+        if grep -Fq 'Signing in to AnyRouter with email/password' "$test_log"; then exit 1; fi
+
+    - name: 验证生成了加密 Cookie 文件
+      if: ${{ !cancelled() && github.event_name == 'push' && steps.checkin.outcome != 'skipped' }}
+      run: compgen -G '.cache/anyrouter-sessions/*.enc' > /dev/null
+
+    - name: 真实站点已签到或当天已签到
+      if: ${{ !cancelled() && github.event_name == 'push' && steps.checkin.outputs.site_checkin == 'complete' }}
+      run: echo 'AnyRouter returned a successful or already-completed check-in'
+
+    - name: 真实站点关闭签到，已登录并跳过
+      if: ${{ !cancelled() && github.event_name == 'push' && steps.checkin.outputs.site_checkin == 'disabled' }}
+      run: echo 'AnyRouter authentication and user info succeeded; site disabled check-in'
+
+    - name: 验证签到结果已明确
+      if: ${{ !cancelled() && github.event_name == 'push' && steps.checkin.outcome != 'skipped' && steps.checkin.outputs.site_checkin == '' }}
+      run: exit 1
 
     - name: 上传调试截图
       if: always() && env.DEBUG_MODE == 'true'
