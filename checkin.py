@@ -253,6 +253,8 @@ def _format_user_info(user_data: dict) -> dict:
 		'quota': quota,
 		'used_quota': used_quota,
 		'group': user_data.get('group'),
+		'email': user_data.get('email'),
+		'username': user_data.get('username'),
 		'display': f':money: Current balance: ${quota}, Used: ${used_quota}',
 	}
 
@@ -329,19 +331,39 @@ def execute_check_in(client, account_name: str, provider_config, headers: dict):
 		return False
 
 
+def get_notification_identity(account: AccountConfig, *user_infos: dict | None) -> str | None:
+	"""优先使用邮箱，其次使用用户名；获取用户信息失败时回退到配置的登录账号。"""
+	profiles = [info for info in user_infos if info and info.get('success')]
+	candidates = [info.get('email') for info in profiles]
+	if account.email and '@' in account.email:
+		candidates.append(account.email)
+	candidates.extend(info.get('username') for info in profiles)
+	candidates.append(account.email)
+	for value in candidates:
+		if isinstance(value, str) and value.strip():
+			return value.strip()
+	return None
+
+
 def format_check_in_notification(detail: dict) -> str:
 	"""格式化签到通知消息"""
+	status = '[SKIP]' if detail.get('check_in_skipped') else '[CHECK-IN]'
+	lines = [f'{status} {detail["name"]}（分组: {detail["group"]}）']
+	if identity := detail.get('identity'):
+		lines.append(f'  账号: {identity}')
 	if reason := detail.get('check_in_skipped'):
-		return f'[SKIP] {detail["name"]}（分组: {detail["group"]}）\n{reason}\n余额: ${detail["after_quota"]:.2f}'
+		lines.extend([reason, f'余额: ${detail["after_quota"]:.2f}'])
+		return '\n'.join(lines)
 
-	lines = [
-		f'[CHECK-IN] {detail["name"]}（分组: {detail["group"]}）',
-		'  ━━━━━━━━━━━━━━━━━━━━',
-		'  签到前',
-		f'     余额: ${detail["before_quota"]:.2f}  |  累计消耗: ${detail["before_used"]:.2f}',
-		'  签到后',
-		f'     余额: ${detail["after_quota"]:.2f}  |  累计消耗: ${detail["after_used"]:.2f}',
-	]
+	lines.extend(
+		[
+			'  ━━━━━━━━━━━━━━━━━━━━',
+			'  签到前',
+			f'     余额: ${detail["before_quota"]:.2f}  |  累计消耗: ${detail["before_used"]:.2f}',
+			'  签到后',
+			f'     余额: ${detail["after_quota"]:.2f}  |  累计消耗: ${detail["after_used"]:.2f}',
+		]
+	)
 
 	has_reward = detail['check_in_reward'] != 0
 	has_usage = detail['usage_increase'] != 0
@@ -611,6 +633,7 @@ async def main():
 	skipped_count = 0
 	total_count = len(accounts)
 	notification_content = []
+	notified_accounts = set()
 	current_balances = {}
 	account_check_in_details = {}
 	need_notify = False
@@ -618,8 +641,10 @@ async def main():
 
 	for i, account in enumerate(accounts):
 		account_key = f'account_{i + 1}'
+		account_identity = get_notification_identity(account) or account.get_display_name(i)
 		try:
 			success, user_info_before, user_info_after = await check_in_account(account, i, app_config)
+			account_identity = get_notification_identity(account, user_info_after, user_info_before) or account_identity
 			skipped_reason = (user_info_after or {}).get('check_in_skipped')
 			if success:
 				success_count += 1
@@ -654,6 +679,7 @@ async def main():
 
 					account_check_in_details[account_key] = {
 						'name': account.get_display_name(i),
+						'identity': account_identity,
 						'group': user_info_after.get('group') or account.provider,
 						'before_quota': before_quota,
 						'before_used': before_used,
@@ -672,7 +698,7 @@ async def main():
 				group_label = account.provider
 				if user_info_after:
 					group_label = user_info_after.get('group') or account.provider
-				account_result = f'{status} {account_name}（分组: {group_label}）'
+				account_result = f'{status} {account_name}（分组: {group_label}）\n  账号: {account_identity}'
 				if user_info_after and user_info_after.get('success'):
 					account_result += f'\n{user_info_after["display"]}'
 				elif user_info_after:
@@ -680,13 +706,17 @@ async def main():
 				if user_info_after and user_info_after.get('check_in_error'):
 					account_result += f'\n{user_info_after["check_in_error"]}'
 				notification_content.append(account_result)
+				notified_accounts.add(account_key)
 
 		except Exception as e:
 			account_name = account.get_display_name(i)
 			print(f'[FAILED] {account_name} processing exception: {e}')
 			need_notify = True
 			group_label = account.provider
-			notification_content.append(f'[FAIL] {account_name}（分组: {group_label}）exception: {str(e)[:50]}...')
+			notification_content.append(
+				f'[FAIL] {account_name}（分组: {group_label}）\n  账号: {account_identity}\nexception: {str(e)[:50]}...'
+			)
+			notified_accounts.add(account_key)
 
 	current_balance_hash = generate_balance_hash(current_balances) if current_balances else None
 	if current_balance_hash:
@@ -707,12 +737,11 @@ async def main():
 	if balance_changed or force_notify:
 		for i, account in enumerate(accounts):
 			account_key = f'account_{i + 1}'
-			if account_key in account_check_in_details:
+			if account_key in account_check_in_details and account_key not in notified_accounts:
 				detail = account_check_in_details[account_key]
-				account_name = detail['name']
 				account_result = format_check_in_notification(detail)
-				if not any(account_name in item for item in notification_content):
-					notification_content.append(account_result)
+				notification_content.append(account_result)
+				notified_accounts.add(account_key)
 
 	if current_balance_hash:
 		save_balance_hash(current_balance_hash)
